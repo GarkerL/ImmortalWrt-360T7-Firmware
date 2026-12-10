@@ -8,3 +8,9 @@ set -euo pipefail
 if ! grep -q 'kenzok8/small' feeds.conf.default 2>/dev/null; then
   sed -i '$a src-git-full small https://github.com/kenzok8/small' feeds.conf.default
 fi
+
+# Tailscale LuCI 界面：asvow 版是 luci2 架构（适配 21.02），只画界面、依赖官方 tailscale 包
+# 仓库已归档但版本稳定，直接放到 package/ 由本地 Makefile 接管
+if [ ! -d package/luci-app-tailscale ]; then
+  git clone --depth 1 https://github.com/asvow/luci-app-tailscale.git package/luci-app-tailscale
+fi

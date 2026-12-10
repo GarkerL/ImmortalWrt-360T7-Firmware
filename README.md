@@ -5,10 +5,16 @@
 ## 固件特性
 
 - 内核 5.4，闭源 mt_wifi 驱动（保留 WED / WARP / 硬件 NAT）
-- 内置 OpenClash（编译时拉取官方 latest release，tag 与包版本强校验）
+- **代理只保留 OpenClash**（编译时拉取官方 latest release，tag 与包版本强校验；其余代理/分流工具显式关闭，配置校验会拦截）
+- **WireGuard**：LuCI 界面 + 内核模块 + `wg` 命令行
+- **Tailscale 1.32.3 + LuCI 界面**：asvow 的 luci2 界面（`luci-app-tailscale`，兼容 21.02），服务菜单下可管理节点；也支持 `tailscale up` 命令行
+- **WOL 远程唤醒**：LuCI 界面（`etherwake` 发魔术包）
+- **MTK 转发加速界面**（`luci-app-turboacc-mtk`）：flow offload 保持关闭，避免绕过 OpenClash 的 tproxy
 - 防火墙 fw3 + iptables（与 OpenClash tproxy 兼容）
 - 默认网关 `192.168.6.1`，主机名 `360T7`，root 空密码
 - 108M UBI 布局，`factory.bin` 与 `sysupgrade.bin`
+
+> **注意**：108M 分区空间紧张。Tailscale（Go 静态二进制）+ LuCI + OpenClash + 闭源 mt_wifi 同时打包，首次编译可能触发 `check-size` 超限。若报错，需裁剪其他非必要包（见下方"修改固件内容"）。
 
 ## 如何使用
 
@@ -24,8 +30,8 @@
 |---|---|
 | `.github/workflows/build.yml` | 云编译流水线：环境、缓存、编译、校验、上传 |
 | `config.seed` | 编译配置种子（由上游 `mt7981-ax3000.config` 改成 360T7 单设备） |
-| `diy-part1.sh` | feeds 更新前执行：添加 kenzok8/small 软件源 |
-| `diy-part2.sh` | 配置加载后执行：改默认 IP / hostname |
+| `diy-part1.sh` | feeds 更新前执行：添加 kenzok8/small 源、clone Tailscale LuCI 界面 |
+| `diy-part2.sh` | 配置加载后执行：改默认 IP / hostname、消除 Tailscale 文件冲突 |
 
 ## 修改固件内容
 
