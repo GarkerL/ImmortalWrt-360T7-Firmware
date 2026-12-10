@@ -1,0 +1,313 @@
+name: build-360t7
+
+# 360T7（MT7981，108M UBI）固件云编译
+# 上游：hanwckf/immortalwrt-mt798x  openwrt-21.02（内核 5.4，闭源 mt_wifi）
+
+on:
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: '忽略旧缓存，用空缓存重新编译'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-360t7
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  REPO_URL: https://github.com/hanwckf/immortalwrt-mt798x
+  REPO_BRANCH: openwrt-21.02
+  CONFIG_FILE: config.seed
+  DIY_P1_SH: diy-part1.sh
+  DIY_P2_SH: diy-part2.sh
+  CCACHE_DIR: /workdir/openwrt/.ccache
+  CCACHE_MAXSIZE: 3G
+  CCACHE_COMPRESS: '1'
+  KEEP_RELEASES: 5
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+    - name: 检出仓库
+      uses: actions/checkout@v4
+
+    - name: 计算配置指纹
+      id: cfg
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ ! -s "$CONFIG_FILE" ]; then
+          echo "::error::缺少配置文件 $CONFIG_FILE"
+          exit 1
+        fi
+        h="$(sha256sum "$CONFIG_FILE" diy-part1.sh diy-part2.sh | sha256sum | cut -c1-16)"
+        echo "配置指纹：$h"
+        echo "hash=$h" >> "$GITHUB_OUTPUT"
+
+    - name: 清理磁盘
+      uses: jlumbroso/free-disk-space@main
+      with:
+        tool-cache: true
+        android: true
+        dotnet: true
+        haskell: true
+        large-packages: true
+        docker-images: true
+        swap-storage: false
+
+    - name: 初始化编译环境
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        set -euo pipefail
+        sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -name '*.list' -delete
+        sudo -E apt-get -qq update
+        sudo -E apt-get -qq install \
+          ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+          bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext \
+          gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
+          lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+          libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+          libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build \
+          p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+          python3-pyelftools python3-distutils qemu-utils re2c rsync scons squashfs-tools \
+          subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+        sudo -E apt-get -qq autoremove --purge
+        sudo -E apt-get -qq clean
+        sudo timedatectl set-timezone "$TZ"
+        sudo mkdir -p /workdir
+        sudo chown "$USER:$GROUPS" /workdir
+        echo "FIRMWARE_VERSION=$(date +%y%m%d)" >> "$GITHUB_ENV"
+
+    - name: 下载源码
+      working-directory: /workdir
+      run: |
+        set -euo pipefail
+        git clone "$REPO_URL" -b "$REPO_BRANCH" openwrt
+        git -C openwrt log -1 --pretty='源码版本：%h %s'
+
+    - name: 恢复 ccache 缓存
+      if: ${{ inputs.clean != true }}
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-360t7-2102-${{ runner.os }}-${{ steps.cfg.outputs.hash }}
+        restore-keys: |
+          ccache-360t7-2102-${{ runner.os }}-${{ steps.cfg.outputs.hash }}
+          ccache-360t7-2102-${{ runner.os }}-
+
+    - name: 恢复下载缓存
+      uses: actions/cache@v4
+      with:
+        path: /workdir/openwrt/dl
+        key: dl-360t7-2102-${{ steps.cfg.outputs.hash }}
+        restore-keys: dl-360t7-2102-
+
+    - name: 加载软件源
+      run: |
+        set -euo pipefail
+        cp "$GITHUB_WORKSPACE/$DIY_P1_SH" /workdir/openwrt/diy-part1.sh
+        chmod +x /workdir/openwrt/diy-part1.sh
+        cd /workdir/openwrt
+        ./diy-part1.sh
+
+    - name: 更新并安装软件源
+      working-directory: /workdir/openwrt
+      run: |
+        set -euo pipefail
+        ./scripts/feeds update -a
+        ./scripts/feeds install -a
+
+    - name: 加载配置
+      run: |
+        set -euo pipefail
+        cd /workdir/openwrt
+        cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+        cp "$GITHUB_WORKSPACE/$DIY_P2_SH" diy-part2.sh
+        chmod +x diy-part2.sh
+        ./diy-part2.sh
+        make defconfig
+        cp .config "$GITHUB_WORKSPACE/resolved.config"
+        echo "=== 关键配置核对 ==="
+        grep -E '^CONFIG_TARGET_mediatek_mt7981_DEVICE_mt7981-360-t7-108M=y$|^CONFIG_PACKAGE_luci-app-openclash=y$|^CONFIG_CCACHE=y$' .config
+        if grep -Eq '^CONFIG_TARGET_MULTI_PROFILE=y$|^CONFIG_PACKAGE_(clashoo|luci-app-clashoo)=y$'; then
+          echo "::error::配置错误： MULTI_PROFILE 或 clashoo 被启用"
+          exit 1
+        fi
+
+    - name: 接入官方最新 OpenClash
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd /workdir/openwrt
+        python3 - <<'PYTHON'
+        import json, os, re, shutil, subprocess, tempfile
+        from pathlib import Path
+        from urllib.request import Request, urlopen
+        root = Path.cwd()
+        headers = {'Accept': 'application/vnd.github+json', 'User-Agent': '360t7-build'}
+        token = os.environ.get('GH_TOKEN')
+        if token:
+            headers['Authorization'] = 'Bearer ' + token
+        req = Request('https://api.github.com/repos/vernesong/OpenClash/releases/latest', headers=headers)
+        with urlopen(req, timeout=60) as r:
+            release = json.load(r)
+        tag = release.get('tag_name', '')
+        if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag) or release.get('draft') or release.get('prerelease'):
+            raise SystemExit('无法识别官方 latest release，停止构建（不回退旧版）')
+        print('官方最新 OpenClash：' + tag, flush=True)
+        work = Path(tempfile.mkdtemp(prefix='oc-', dir=os.environ.get('RUNNER_TEMP')))
+        src = work / 'upstream'
+        subprocess.run(['git', 'clone', '--depth', '1', '--branch', tag,
+                        'https://github.com/vernesong/OpenClash.git', str(src)], check=True)
+        package = src / 'luci-app-openclash'
+        makefile = (package / 'Makefile').read_text()
+        m = re.search(r'^PKG_VERSION\s*:?=\s*(\S+)\s*$', makefile, re.M)
+        if not m or m[1] != tag[1:]:
+            raise SystemExit('官方 tag 与包版本不匹配，停止构建')
+        commit = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD'], text=True).strip()
+        old = []
+        for base in ('package', 'feeds'):
+            for cur, dirs, files in os.walk(root / base, followlinks=False):
+                for name in list(dirs):
+                    if name == 'luci-app-openclash':
+                        old.append(Path(cur) / name)
+                        dirs.remove(name)
+        for i, p in enumerate(old):
+            print('移出旧 OpenClash 定义：' + str(p.relative_to(root)), flush=True)
+            shutil.move(str(p), str(work / ('old-' + str(i))))
+        shutil.copytree(package, root / 'package/luci-app-openclash')
+        record = f'OpenClash tag: {tag}\nPackage version: {m[1]}\nSource commit: {commit}\n'
+        (Path(os.environ['GITHUB_WORKSPACE']) / 'openclash-source.txt').write_text(record)
+        with open(os.environ['GITHUB_ENV'], 'a') as f:
+            f.write(f'OPENCLASH_VERSION={m[1]}\nOPENCLASH_TAG={tag}\n')
+        PYTHON
+
+    - name: 下载依赖包
+      working-directory: /workdir/openwrt
+      run: |
+        set -euo pipefail
+        make download -j"$(nproc)" || make download -j8 || make download -j1
+        find dl -size -1024c -exec rm -f {} +
+
+    - name: 编译固件
+      id: compile
+      shell: bash
+      working-directory: /workdir/openwrt
+      run: |
+        set -euo pipefail
+        if make -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/build-parallel.log"; then
+          echo "status=success" >> "$GITHUB_OUTPUT"
+        elif make -j1 V=s 2>&1 | tee "$GITHUB_WORKSPACE/build-verbose.log"; then
+          echo "status=success" >> "$GITHUB_OUTPUT"
+        else
+          echo "::error::编译失败，请下载诊断日志 build-verbose.log"
+          exit 1
+        fi
+
+    - name: 输出 ccache 统计
+      if: always()
+      run: |
+        { ccache -s; echo; du -sh "$CCACHE_DIR"; } | tee "$GITHUB_WORKSPACE/ccache-stats.txt" || true
+
+    - name: 保存 ccache 缓存
+      if: always() && steps.compile.outputs.status == 'success'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-360t7-2102-${{ runner.os }}-${{ steps.cfg.outputs.hash }}
+
+    - name: 核对 OpenClash 安装包
+      run: |
+        set -euo pipefail
+        test -n "${OPENCLASH_VERSION:-}"
+        find /workdir/openwrt/bin -type f -name "luci-app-openclash_${OPENCLASH_VERSION}*.ipk" -print
+
+    - name: 整理固件
+      id: organize
+      if: success() && steps.compile.outputs.status == 'success'
+      run: |
+        set -euo pipefail
+        target=/workdir/openwrt/bin/targets/mediatek/mt7981
+        out="$GITHUB_WORKSPACE/firmware-output"
+        if [[ ! -d "$target" ]]; then
+          echo "::error::未找到固件目录 $target"
+          exit 1
+        fi
+        shopt -s nullglob
+        sys=( "$target"/*360-t7-108M*sysupgrade.bin )
+        if (( ${#sys[@]} != 1 )); then
+          echo "::error::预期 1 个 sysupgrade 镜像，实际 ${#sys[@]} 个"
+          exit 1
+        fi
+        mkdir -p "$out"
+        cp "$GITHUB_WORKSPACE/openclash-source.txt" "$out/"
+        cp -- "${sys[0]}" "$out/"
+        for img in "$target"/*360-t7-108M*factory.bin; do cp -- "$img" "$out/"; done
+        {
+          echo "构建时间: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          echo "运行链接: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          echo "源码: ${REPO_URL} (${REPO_BRANCH}) $(git -C /workdir/openwrt rev-parse --short HEAD)"
+          echo "OpenClash: ${OPENCLASH_TAG} (${OPENCLASH_VERSION})"
+          echo "配置摘要: $(sha256sum "$GITHUB_WORKSPACE/resolved.config" | cut -d' ' -f1)"
+        } > "$out/build-info.txt"
+        (cd "$out" && sha256sum -- * > SHA256SUMS)
+        echo "FIRMWARE=$out" >> "$GITHUB_ENV"
+        echo "status=success" >> "$GITHUB_OUTPUT"
+
+    - name: 上传诊断日志
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: diagnostics-${{ github.run_id }}
+        if-no-files-found: warn
+        include-hidden-files: true
+        path: |
+          resolved.config
+          openclash-source.txt
+          build-parallel.log
+          build-verbose.log
+          ccache-stats.txt
+          /workdir/openwrt/.config
+          /workdir/openwrt/tmp/.packageinfo
+
+    - name: 上传固件到 Artifacts
+      uses: actions/upload-artifact@v4
+      if: success() && steps.organize.outputs.status == 'success'
+      with:
+        name: ${{ env.FIRMWARE_VERSION }}-OpenWrt-360T7
+        path: ${{ env.FIRMWARE }}
+
+    - name: 发布 Release
+      uses: softprops/action-gh-release@v2
+      if: success() && steps.organize.outputs.status == 'success'
+      with:
+        tag_name: ${{ env.FIRMWARE_VERSION }}-${{ github.run_number }}
+        name: 360T7 固件 ${{ env.FIRMWARE_VERSION }}
+        body_path: ${{ env.FIRMWARE }}/build-info.txt
+        files: ${{ env.FIRMWARE }}/*
+        fail_on_unmatched_files: true
+
+    - name: 清理旧 Release
+      if: always()
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -uo pipefail
+        tags="$(gh release list --limit 100 --json tagName --jq '.[].tagName' | tail -n +$((KEEP_RELEASES + 1)))" || exit 0
+        for tag in $tags; do
+          echo "删除旧 release：$tag"
+          gh release delete "$tag" --yes --cleanup-tag || true
+        done
