@@ -127,44 +127,6 @@ jobs:
         ./scripts/feeds update -a
         ./scripts/feeds install -a
 
-    - name: 加载配置
-      run: |
-        set -euo pipefail
-        cd /workdir/openwrt
-        cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
-        cp "$GITHUB_WORKSPACE/$DIY_P2_SH" diy-part2.sh
-        chmod +x diy-part2.sh
-        ./diy-part2.sh
-        make defconfig
-        cp .config "$GITHUB_WORKSPACE/resolved.config"
-        echo "=== 关键配置核对 ==="
-        grep -E '^CONFIG_TARGET_mediatek_mt7981_DEVICE_mt7981-360-t7-108M=y$|^CONFIG_PACKAGE_luci-app-openclash=y$|^CONFIG_CCACHE=y$' .config
-        # 必须启用的功能包：OpenClash / WireGuard / Tailscale(+LuCI) / WOL / 加速界面
-        for sym in \
-          luci-app-openclash \
-          wireguard-tools kmod-wireguard luci-proto-wireguard \
-          tailscale luci-app-tailscale \
-          luci-app-wol etherwake \
-          luci-app-turboacc-mtk; do
-          if ! grep -q "^CONFIG_PACKAGE_${sym}=y$" .config; then
-            echo "::error::必需包未选中：CONFIG_PACKAGE_${sym}=y"
-            exit 1
-          fi
-        done
-        # 禁止启用的包：多设备配置 / clashoo / 其他代理与分流工具
-        if grep -Eq '^CONFIG_TARGET_MULTI_PROFILE=y$|^CONFIG_PACKAGE_(clashoo|luci-app-clashoo)=y$'; then
-          echo "::error::配置错误： MULTI_PROFILE 或 clashoo 被启用"
-          exit 1
-        fi
-        for sym in \
-          luci-app-passwall luci-app-passwall2 luci-app-ssr-plus luci-app-vssr \
-          luci-app-homeproxy luci-app-nikki luci-app-mosdns; do
-          if grep -q "^CONFIG_PACKAGE_${sym}=y$" .config; then
-            echo "::error::非 OpenClash 代理/加速工具被启用：CONFIG_PACKAGE_${sym}=y"
-            exit 1
-          fi
-        done
-
     - name: 接入官方最新 OpenClash
       shell: bash
       env:
@@ -214,6 +176,47 @@ jobs:
         with open(os.environ['GITHUB_ENV'], 'a') as f:
             f.write(f'OPENCLASH_VERSION={m[1]}\nOPENCLASH_TAG={tag}\n')
         PYTHON
+
+    - name: 加载配置
+      run: |
+        set -euo pipefail
+        cd /workdir/openwrt
+        cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
+        cp "$GITHUB_WORKSPACE/$DIY_P2_SH" diy-part2.sh
+        chmod +x diy-part2.sh
+        ./diy-part2.sh
+        if ! make defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"; then
+          echo "::error::make defconfig 失败，完整输出见 defconfig.log 诊断 artifact"
+          exit 2
+        fi
+        cp .config "$GITHUB_WORKSPACE/resolved.config"
+        echo "=== 关键配置核对 ==="
+        grep -E '^CONFIG_TARGET_mediatek_mt7981_DEVICE_mt7981-360-t7-108M=y$|^CONFIG_PACKAGE_luci-app-openclash=y$|^CONFIG_CCACHE=y$' .config
+        # 必须启用的功能包：OpenClash / WireGuard / Tailscale(+LuCI) / WOL / 加速界面
+        for sym in \
+          luci-app-openclash \
+          wireguard-tools kmod-wireguard luci-proto-wireguard \
+          tailscale luci-app-tailscale \
+          luci-app-wol etherwake \
+          luci-app-turboacc-mtk; do
+          if ! grep -q "^CONFIG_PACKAGE_${sym}=y$" .config; then
+            echo "::error::必需包未选中：CONFIG_PACKAGE_${sym}=y"
+            exit 1
+          fi
+        done
+        # 禁止启用的包：多设备配置 / clashoo / 其他代理与分流工具
+        if grep -Eq '^CONFIG_TARGET_MULTI_PROFILE=y$|^CONFIG_PACKAGE_(clashoo|luci-app-clashoo)=y$'; then
+          echo "::error::配置错误： MULTI_PROFILE 或 clashoo 被启用"
+          exit 1
+        fi
+        for sym in \
+          luci-app-passwall luci-app-passwall2 luci-app-ssr-plus luci-app-vssr \
+          luci-app-homeproxy luci-app-nikki luci-app-mosdns; do
+          if grep -q "^CONFIG_PACKAGE_${sym}=y$" .config; then
+            echo "::error::非 OpenClash 代理/加速工具被启用：CONFIG_PACKAGE_${sym}=y"
+            exit 1
+          fi
+        done
 
     - name: 下载依赖包
       working-directory: /workdir/openwrt
@@ -297,6 +300,7 @@ jobs:
         include-hidden-files: true
         path: |
           resolved.config
+          defconfig.log
           openclash-source.txt
           build-parallel.log
           build-verbose.log

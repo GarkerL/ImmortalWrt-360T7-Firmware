@@ -3,11 +3,10 @@
 # 工作目录：/workdir/openwrt
 set -euo pipefail
 
-# kenzok8/small 提供 OpenClash 及常用插件源
-# 工作流随后还会用 OpenClash 官方 latest release 覆盖包定义，这里只保证依赖可解析
-if ! grep -q 'kenzok8/small' feeds.conf.default 2>/dev/null; then
-  sed -i '$a src-git-full small https://github.com/kenzok8/small' feeds.conf.default
-fi
+# 不引入 kenzok8/small 等第三方 feed。
+# 原因：它带入的 luci-app-passwall2 子选项会 select iptables 并 default visible
+# depending on firewall4，与 openclash 的 coreutils/iptables 依赖构成 Kconfig 环，
+# 导致 make defconfig 段错误（exit 139）。OpenClash 由工作流从官方 release 安装。
 
 # Tailscale LuCI 界面：asvow 版是 luci2 架构（适配 21.02），只画界面、依赖官方 tailscale 包
 # 仓库已归档但版本稳定，直接放到 package/ 由本地 Makefile 接管
