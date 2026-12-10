@@ -146,6 +146,8 @@ jobs:
 
     - name: 接入官方最新 OpenClash
       shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         cd /workdir/openwrt
