@@ -142,7 +142,8 @@ jobs:
           luci-app-passwall luci-app-passwall2 \
           luci-app-homeproxy luci-app-nikki luci-app-mosdns \
           luci-app-ssr-plus luci-app-vssr luci-app-shadowrocket luci-app-bypass \
-          luci-app-clashoo clashoo momo luci-app-momo luci-app-fchomo dns2socks-rust; do
+          luci-app-clashoo clashoo momo luci-app-momo luci-app-fchomo dns2socks-rust \
+          easytier easytier-noweb luci-app-easytier; do
           hits="$(find package/feeds -maxdepth 3 -name "$pkg" \( -type d -o -type l \) -print 2>/dev/null || true)"
           if [ -n "$hits" ]; then
             echo "  剪掉 $pkg"
@@ -216,17 +217,32 @@ jobs:
         cp .config "$GITHUB_WORKSPACE/resolved.config"
         echo "=== 关键配置核对 ==="
         grep -E '^CONFIG_TARGET_mediatek_mt7981_DEVICE_mt7981-360-t7-108M=y$|^CONFIG_PACKAGE_luci-app-openclash=y$|^CONFIG_CCACHE=y$' .config
-        # 必须启用的功能包：OpenClash / WireGuard / Tailscale(+LuCI) / WOL / 加速界面
+        # 必须启用的功能包：OpenClash / WireGuard / EasyTier(+LuCI) / WOL / 加速界面
         for sym in \
           luci-app-openclash \
           wireguard-tools kmod-wireguard luci-proto-wireguard \
-          tailscale luci-app-tailscale \
+          easytier-noweb luci-app-easytier \
           luci-app-wol etherwake \
           luci-app-turboacc-mtk; do
           if ! grep -q "^CONFIG_PACKAGE_${sym}=y$" .config; then
             echo "::error::必需包未选中：CONFIG_PACKAGE_${sym}=y"
             exit 1
           fi
+        done
+        # 校验 EasyTier core 与 LuCI 同代：期望值由 diy-part1.sh 从插件 tag 的
+        # version.mk 读出并写入 GITHUB_ENV，这里比对实际生效的 PKG_VERSION
+        if [ -z "${ET_VERSION:-}" ]; then
+          echo "::error::ET_VERSION 为空，diy-part1.sh 未正确导出 EasyTier 版本"
+          exit 1
+        fi
+        echo "期望 EasyTier 版本：$ET_VERSION（插件 tag ${ET_TAG:-未知}）"
+        for mk in package/easytier-noweb/Makefile package/luci-app-easytier/Makefile; do
+          et_ver="$(grep -E '^PKG_VERSION:=' "$mk" | head -1 | cut -d= -f2 | tr -d ' ')"
+          if [ "$et_ver" != "$ET_VERSION" ]; then
+            echo "::error::$mk 的 PKG_VERSION 与插件版本不一致，期望 $ET_VERSION，实际：$et_ver"
+            exit 1
+          fi
+          echo "$mk PKG_VERSION = $et_ver"
         done
         # 禁止启用的包：多设备配置 / clashoo / 其他代理与分流工具
         if grep -Eq '^CONFIG_TARGET_MULTI_PROFILE=y$|^CONFIG_PACKAGE_(clashoo|luci-app-clashoo)=y$'; then
