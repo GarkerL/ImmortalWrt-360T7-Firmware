@@ -10,8 +10,6 @@ sed -i 's/192\.168\.1\.1/192.168.6.1/g' ./package/base-files/files/bin/config_ge
 sed -i 's/hostname="ImmortalWrt"/hostname="360T7"/g' ./package/base-files/files/bin/config_generate
 sed -i 's/DISTRIB_DESCRIPTION=.*/DISTRIB_DESCRIPTION="ImmortalWrt 360T7"/g' ./package/base-files/files/etc/openwrt_release
 
-# Tailscale LuCI（asvow 版）自带 init.d 与 config 脚本，需移除上游 tailscale 包里的同名文件，
-# 否则两个包都装 /etc/init.d/tailscale 与 /etc/config/tailscale，产生冲突
-if [ -f feeds/packages/net/tailscale/Makefile ]; then
-  sed -i '/\/etc\/init\.d\/tailscale/d;/\/etc\/config\/tailscale/d;' feeds/packages/net/tailscale/Makefile
-fi
+# EasyTier 的包（easytier-noweb + luci-app-easytier）来自本地 package/easytier-openwrt，
+# 各自只安装自己的 /etc/init.d/easytier 与 /etc/config/easytier，无同名文件冲突，
+# 无需像旧 Tailscale 那样裁剪上游包的 Makefile。

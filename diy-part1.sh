@@ -11,8 +11,26 @@ set -euo pipefail
 # 精准删除 passwall2 等冲突包（见 build.yml），从结构里剪断环。
 sed -i '$a src-git-full small https://github.com/kenzok8/small' feeds.conf.default
 
-# Tailscale LuCI 界面：asvow 版是 luci2 架构（适配 21.02），只画界面、依赖官方 tailscale 包
-# 仓库已归档但版本稳定，直接放到 package/ 由本地 Makefile 接管
-if [ ! -d package/luci-app-tailscale ]; then
-  git clone --depth 1 https://github.com/asvow/luci-app-tailscale.git package/luci-app-tailscale
+# EasyTier OpenWrt 包（LuCI 界面 + 核心）。
+# 核心 Makefile 在 Build/Prepare 阶段 wget 官方预编译的 aarch64 二进制并打包，
+# 不是源码编译，因此不存在 21.02 内核/module ABI 兼容问题。
+#
+# 上游仓库的 Makefile 位于二级子目录（easytier/Makefile 等），而 make defconfig
+# 只扫描 package/ 下的一级包目录，所以这里把需要的部分平铺到 package/ 一级：
+#   - easytier-noweb      核心（只含 easytier-core / cli，不含 Web 控制台，省空间）
+#   - luci-app-easytier   LuCI 界面（LUCI_PKGARCH:=all）
+#   - version.mk          三个包共用的版本文件，Makefile 通过 ../version.mk 引用
+ET_SRC=/tmp/easytier-openwrt-src
+if [ ! -d package/luci-app-easytier ] || [ ! -d package/easytier-noweb ]; then
+  rm -rf "$ET_SRC"
+  git clone --depth 1 https://github.com/EasyTier/luci-app-easytier.git "$ET_SRC"
+  cp -a "$ET_SRC/easytier-noweb" package/easytier-noweb
+  cp -a "$ET_SRC/luci-app-easytier" package/luci-app-easytier
+  cp -a "$ET_SRC/version.mk" package/version.mk
+  rm -rf "$ET_SRC"
+fi
+
+# 固定 EasyTier 核心版本到稳定版 2.6.4（上游 version.mk 默认 2.7.0 是预发布版）
+if [ -f package/version.mk ]; then
+  sed -i 's/^EASYTIER_VERSION=.*/EASYTIER_VERSION=2.6.4/' package/version.mk
 fi
