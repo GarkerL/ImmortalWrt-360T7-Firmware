@@ -106,11 +106,16 @@ jobs:
           ccache-360t7-2102-${{ runner.os }}-
 
     - name: 恢复下载缓存
-      uses: actions/cache@v4
+      id: dl
+      # clean=true 时跳过恢复，用空 dl 全量重下；key 不含 run_id，同配置精确命中不重复上传
+      if: ${{ inputs.clean != true }}
+      uses: actions/cache/restore@v4
       with:
         path: /workdir/openwrt/dl
         key: dl-360t7-2102-${{ steps.cfg.outputs.hash }}
-        restore-keys: dl-360t7-2102-
+        restore-keys: |
+          dl-360t7-2102-${{ steps.cfg.outputs.hash }}
+          dl-360t7-2102-
 
     - name: 加载软件源
       run: |
@@ -126,6 +131,25 @@ jobs:
         set -euo pipefail
         ./scripts/feeds update -a
         ./scripts/feeds install -a
+
+    - name: 精准剪掉冲突插件（断 Kconfig 环）
+      working-directory: /workdir/openwrt
+      run: |
+        set -euo pipefail
+        echo "删除 small feed 带入的冲突包，保留其余包；断掉 passwall2 与 openclash 的 Kconfig 依赖环"
+        # feeds install 生成的 package/feeds/<feed>/<pkg> 是符号链接，必须同时匹配链接与目录
+        for pkg in \
+          luci-app-passwall luci-app-passwall2 \
+          luci-app-homeproxy luci-app-nikki luci-app-mosdns \
+          luci-app-ssr-plus luci-app-vssr luci-app-shadowrocket luci-app-bypass \
+          luci-app-clashoo clashoo momo luci-app-momo luci-app-fchomo dns2socks-rust; do
+          hits="$(find package/feeds -maxdepth 3 -name "$pkg" \( -type d -o -type l \) -print 2>/dev/null || true)"
+          if [ -n "$hits" ]; then
+            echo "  剪掉 $pkg"
+            echo "$hits" | while IFS= read -r p; do rm -rf "$p"; done
+          fi
+        done
+        echo "完成：passwall2 等已移除，openclash 保留"
 
     - name: 接入官方最新 OpenClash
       shell: bash
@@ -223,7 +247,9 @@ jobs:
       run: |
         set -euo pipefail
         make download -j"$(nproc)" || make download -j8 || make download -j1
-        find dl -size -1024c -exec rm -f {} +
+        # 只清理真正的下载残片，跳过 go-mod-cache：Go 模块的 .mod/.info/list
+        # 元数据都 <1KB，误删会让 Go 算不出依赖图（no required module provides package）
+        find dl -size -1024c -not -path '*/go-mod-cache/*' -exec rm -f {} +
 
     - name: 编译固件
       id: compile
@@ -246,12 +272,21 @@ jobs:
         { ccache -s; echo; du -sh "$CCACHE_DIR"; } | tee "$GITHUB_WORKSPACE/ccache-stats.txt" || true
 
     - name: 保存 ccache 缓存
-      if: always() && steps.compile.outputs.status == 'success'
+      if: always() && steps.compile.outputs.status == 'success' && steps.ccache.outputs.cache-hit != 'true'
       continue-on-error: true
       uses: actions/cache/save@v4
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-360t7-2102-${{ runner.os }}-${{ steps.cfg.outputs.hash }}
+
+    - name: 保存下载缓存
+      # 只在编译成功时保存；精确命中旧 key 就不再写一份，避免每次多传几百 MB
+      if: success() && steps.compile.outputs.status == 'success' && steps.dl.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: /workdir/openwrt/dl
+        key: dl-360t7-2102-${{ steps.cfg.outputs.hash }}
 
     - name: 核对 OpenClash 安装包
       run: |
