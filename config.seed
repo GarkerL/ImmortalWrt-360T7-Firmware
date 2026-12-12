@@ -303,9 +303,6 @@ CONFIG_PACKAGE_firewall=y
 # CONFIG_PACKAGE_dnsmasq is not set
 # CONFIG_PACKAGE_clashoo is not set
 # CONFIG_PACKAGE_luci-app-clashoo is not set
-# 关闭与代理冲突的软转发卸载
-# CONFIG_PACKAGE_kmod-ipt-offload is not set
-# CONFIG_PACKAGE_kmod-nf-flow is not set
 
 # ---- WireGuard（LuCI 协议 + 内核模块 + 命令行工具）----
 CONFIG_PACKAGE_luci-proto-wireguard=y
